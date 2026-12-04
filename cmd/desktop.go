@@ -27,6 +27,7 @@ var desktopCmd = &cobra.Command{
 		if debug {
 			logrus.SetLevel(logrus.DebugLevel)
 		}
+		setAppName(title)
 		err := beeep.Notify(title, "Agent desktop notifications started.", []byte{})
 		if err != nil {
 			logrus.Warnf("failed to send the startup notification: %s", err)
@@ -54,6 +55,12 @@ var desktopCmd = &cobra.Command{
 			}
 		}
 	},
+}
+
+// setAppName sets the application name shown by the desktop environment
+// for notifications. beeep uses "DefaultAppName" unless it is changed.
+func setAppName(name string) {
+	beeep.AppName = name
 }
 
 func scenario() {
@@ -90,6 +97,18 @@ func scenario() {
 	time.Sleep(time.Second)
 	e = protobuf.Event{Type: &protobuf.Event_RebootRequired_{RebootRequired: &protobuf.Event_RebootRequired{Deployment: &d}}}
 	handler(&e) // nolint: errcheck
+}
+
+const rebootRequiredMessage = "The machine needs to be rebooted to take the deployment into account."
+
+// pendingRebootMessage returns the notification to show for the state
+// received when the event stream starts, or an empty string if no reboot
+// is pending.
+func pendingRebootMessage(state *protobuf.State) string {
+	if state.GetNeedToReboot().GetValue() {
+		return rebootRequiredMessage
+	}
+	return ""
 }
 
 func handler(event *protobuf.Event) error {
@@ -140,7 +159,13 @@ func handler(event *protobuf.Event) error {
 			logrus.Errorf("unexpected deployment status: %s", dpl.Status)
 		}
 	case *protobuf.Event_RebootRequired_:
-		message = "The machine needs to be rebooted to take the deployment into account."
+		message = rebootRequiredMessage
+	case *protobuf.Event_ManagerState_:
+		// The agent sends its state once when the stream starts. The
+		// RebootRequired event can be published while this client is not
+		// connected (for instance when the deployment restarts comin), so
+		// the state is the only place to learn that a reboot is pending.
+		message = pendingRebootMessage(v.ManagerState.GetState())
 	}
 	if message != "" {
 		err := beeep.Notify(title, message, []byte{})
@@ -153,7 +178,7 @@ func handler(event *protobuf.Event) error {
 
 func init() {
 	desktopCmd.Flags().StringVarP(&title, "title", "", "comin", "the notification title")
-	desktopCmd.Flags().StringP("unix-socket-path", "", "/var/lib/comin/grpc.sock", "the GRPC Unix socket path")
+	desktopCmd.Flags().StringP("unix-socket-path", "", "/run/comin-grpc.sock", "the GRPC Unix socket path")
 	desktopCmd.Flags().BoolP("test", "", false, "do not get events from the agent but from predefined scenari")
 	rootCmd.AddCommand(desktopCmd)
 }
